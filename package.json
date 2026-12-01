@@ -22,7 +22,8 @@
     "locale/*.json"
   ],
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20.0.0",
+    "dsh": ">=0.2.0 <0.3.0"
   },
   "dsh": {
     "bundle": {
