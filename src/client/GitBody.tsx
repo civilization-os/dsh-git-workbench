@@ -6,6 +6,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import type {
   GitBranchesSummary,
   GitCommitDetail,
@@ -82,30 +83,169 @@ export interface GitBodyProps extends GitInjected {
 
 type ActiveTab = 'changes' | 'tree' | 'branches' | 'tags'
 
+interface ParsedDiffLine {
+  readonly raw: string
+  readonly kind: 'add' | 'del' | 'hunk' | 'meta' | 'ctx'
+  readonly oldNum?: number
+  readonly newNum?: number
+}
+
+function parseDiffLines(diffText: string): ParsedDiffLine[] {
+  const rawLines = diffText.split('\n')
+  const result: ParsedDiffLine[] = []
+  let oldLine = 0
+  let newLine = 0
+
+  for (const raw of rawLines) {
+    if (raw.startsWith('@@')) {
+      const m = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/)
+      if (m) {
+        oldLine = Number.parseInt(m[1]!, 10)
+        newLine = Number.parseInt(m[2]!, 10)
+      }
+      result.push({ raw, kind: 'hunk' })
+    } else if (
+      raw.startsWith('diff --git ')
+      || raw.startsWith('index ')
+      || raw.startsWith('--- ')
+      || raw.startsWith('+++ ')
+      || raw.startsWith('new file mode')
+      || raw.startsWith('deleted file mode')
+      || raw.startsWith('rename from')
+      || raw.startsWith('rename to')
+    ) {
+      result.push({ raw, kind: 'meta' })
+    } else if (raw.startsWith('+')) {
+      result.push({ raw, kind: 'add', newNum: newLine++ })
+    } else if (raw.startsWith('-')) {
+      result.push({ raw, kind: 'del', oldNum: oldLine++ })
+    } else {
+      const hasLineNums = oldLine > 0 || newLine > 0
+      result.push({
+        raw,
+        kind: 'ctx',
+        ...(hasLineNums ? { oldNum: oldLine++, newNum: newLine++ } : {}),
+      })
+    }
+  }
+  return result
+}
+
 /**
- * Render color-coded unified diff lines.
+ * Split a file path into prominent filename and muted directory so filenames are never truncated.
  */
-function DiffViewer({ diffText }: { readonly diffText: string }): ReactElement {
-  if (!diffText.trim()) {
-    return <div className={css.diffViewer}>无代码内容变动</div>
+function SplitFilePath({ path }: { readonly path: string }): ReactElement {
+  const slashIdx = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  if (slashIdx === -1) {
+    return <span className={css.fileNameBase} title={path}>{path}</span>
+  }
+  const dir = path.slice(0, slashIdx + 1)
+  const base = path.slice(slashIdx + 1)
+  return (
+    <span className={css.fileNameSplit} title={path}>
+      <span className={css.fileNameBase}>{base}</span>
+      <span className={css.fileDir}>{dir}</span>
+    </span>
+  )
+}
+
+/**
+ * Render color-coded unified diff lines with line numbers and wrap toggle support.
+ */
+function DiffViewer({
+  diffText,
+  wrapLines = false,
+  expanded = false,
+}: {
+  readonly diffText: string
+  readonly wrapLines?: boolean
+  readonly expanded?: boolean
+}): ReactElement {
+  const parsedLines = useMemo(() => (diffText.trim() ? parseDiffLines(diffText) : []), [diffText])
+
+  if (parsedLines.length === 0) {
+    return <div className={`${css.diffViewer} ${expanded ? css.diffViewerExpanded : ''}`}>无代码内容变动</div>
   }
 
-  const lines = diffText.split('\n')
   return (
-    <div className={css.diffViewer}>
-      {lines.map((line, idx) => {
+    <div className={`${css.diffViewer} ${wrapLines ? css.diffViewerWrap : ''} ${expanded ? css.diffViewerExpanded : ''}`}>
+      {parsedLines.map((item, idx) => {
         let lineClass = css.diffLine
-        if (line.startsWith('+') && !line.startsWith('+++')) lineClass = `${css.diffLine} ${css.diffAdd}`
-        else if (line.startsWith('-') && !line.startsWith('---')) lineClass = `${css.diffLine} ${css.diffDel}`
-        else if (line.startsWith('@@')) lineClass = `${css.diffLine} ${css.diffHunk}`
+        if (item.kind === 'add') lineClass = `${css.diffLine} ${css.diffAdd}`
+        else if (item.kind === 'del') lineClass = `${css.diffLine} ${css.diffDel}`
+        else if (item.kind === 'hunk') lineClass = `${css.diffLine} ${css.diffHunk}`
+        else if (item.kind === 'meta') lineClass = `${css.diffLine} ${css.diffMeta}`
 
         return (
           <div key={idx} className={lineClass}>
-            {line || ' '}
+            <span className={css.diffGutter}>
+              <span className={css.diffLineNum}>{item.oldNum ?? ''}</span>
+              <span className={css.diffLineNum}>{item.newNum ?? ''}</span>
+            </span>
+            <span className={css.diffLineContent}>{item.raw || ' '}</span>
           </div>
         )
       })}
     </div>
+  )
+}
+
+/**
+ * Full-viewport modal for inspecting large diffs comfortably.
+ */
+function DiffModal({
+  file,
+  wrapLines,
+  onToggleWrap,
+  onClose,
+  t,
+}: {
+  readonly file: { path: string; staged: boolean; diff: string }
+  readonly wrapLines: boolean
+  readonly onToggleWrap: () => void
+  readonly onClose: () => void
+  readonly t: (key: string, ...args: any[]) => string
+}): ReactElement {
+  useEffect(() => {
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => { window.removeEventListener('keydown', onKeyDown) }
+  }, [onClose])
+
+  return createPortal(
+    <div className={css.diffModalBackdrop} onClick={onClose}>
+      <div className={css.diffModalCard} onClick={(e) => { e.stopPropagation() }}>
+        <div className={css.diffModalHeader}>
+          <span className={css.diffFilePath} title={file.path}>
+            <span>📄</span>
+            <span>{file.path}</span>
+            <span className={`${css.statusBadge} ${file.staged ? css.statusA : css.statusM}`} style={{ width: 'auto', padding: '0 6px' }}>
+              {file.staged ? '已暂存' : '工作区'}
+            </span>
+          </span>
+          <div className={css.diffToolbarActions}>
+            <button
+              type="button"
+              className={css.actionTextBtn}
+              onClick={onToggleWrap}
+            >
+              {wrapLines ? t('diff.nowrap') : t('diff.wrap')}
+            </button>
+            <button
+              type="button"
+              className={css.actionTextBtn}
+              onClick={onClose}
+            >
+              关闭 (Esc) ✕
+            </button>
+          </div>
+        </div>
+        <DiffViewer diffText={file.diff} wrapLines={wrapLines} expanded />
+      </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -158,8 +298,35 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
   // DAG Tree Hover State
   const [hoveredCommitHash, setHoveredCommitHash] = useState<string | null>(null)
 
-  // Diff Preview State
+  // Diff Preview & Modal State
   const [selectedFileDiff, setSelectedFileDiff] = useState<{ path: string; staged: boolean; diff: string } | null>(null)
+  const [diffWrapLines, setDiffWrapLines] = useState(false)
+  const [diffModalOpen, setDiffModalOpen] = useState(false)
+  const diffDrawerRef = useRef<HTMLDivElement>(null)
+
+  // Inline Toast & Confirmation States (replaces blocking alert/confirm)
+  const [toast, setToast] = useState<{ message: string; kind: 'info' | 'success' | 'error' } | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [confirmDiscardPath, setConfirmDiscardPath] = useState<string | null>(null)
+  const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null)
+  const [expandedTagMessages, setExpandedTagMessages] = useState<Record<string, boolean>>({})
+  const [remoteBusy, setRemoteBusy] = useState<'fetch' | 'pull' | 'push' | null>(null)
+
+  const showToast = useCallback((message: string, kind: 'info' | 'success' | 'error' = 'info') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    setToast({ message, kind })
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null)
+    }, 2800)
+  }, [])
+
+  const copyText = useCallback((text: string, label?: string) => {
+    void navigator.clipboard.writeText(text).then(() => {
+      showToast(t('common.copied', { text: label ?? text }), 'success')
+    }).catch(() => {
+      showToast('复制失败', 'error')
+    })
+  }, [showToast, t])
 
   // Tree Selected Commit State
   const [selectedCommitHash, setSelectedCommitHash] = useState<string | null>(null)
@@ -237,10 +404,16 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
         staged,
         diff: res.rawDiff,
       })
+      if (!commitHash) {
+        setTimeout(() => {
+          diffDrawerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        }, 40)
+      }
     } catch {
       setSelectedFileDiff(null)
+      showToast('获取代码差异失败', 'error')
     }
-  }, [getDiff, sessionId])
+  }, [getDiff, sessionId, showToast])
 
   // Stage / Unstage / Discard
   const handleStage = useCallback(async (paths: string[] | 'all') => {
@@ -254,11 +427,15 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
   }, [refresh, sessionId, unstage])
 
   const handleDiscard = useCallback(async (paths: string[]) => {
-    if (confirm(`确认放弃对 ${paths.length} 个文件的所有更改吗？此操作无法撤销。`)) {
-      await discard(sessionId, paths)
-      await refresh()
+    setConfirmDiscardPath(null)
+    const res = await discard(sessionId, paths)
+    if (!res.success && res.message) {
+      showToast(res.message, 'error')
+    } else {
+      showToast('已放弃更改', 'info')
     }
-  }, [discard, refresh, sessionId])
+    await refresh()
+  }, [discard, refresh, sessionId, showToast])
 
   // Update fluid tab indicator pill geometry
   useEffect(() => {
@@ -292,7 +469,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
   const handleCommit = useCallback(async (andPush = false) => {
     const trimmed = commitMessage.trim()
     if (!trimmed) {
-      alert(t('commit.emptyWarning'))
+      showToast(t('commit.emptyWarning'), 'error')
       return
     }
 
@@ -304,7 +481,14 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
         setCommitState('success')
         setCommitMessage('')
         if (andPush) {
-          await push(sessionId)
+          const pushRes = await push(sessionId)
+          if (!pushRes.success) {
+            showToast(pushRes.message || '提交成功，但推送失败', 'error')
+          } else {
+            showToast('提交并推送成功', 'success')
+          }
+        } else {
+          showToast(t('commit.success'), 'success')
         }
         await refresh()
         setTimeout(() => {
@@ -312,14 +496,15 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
         }, 1200)
       } else {
         setCommitState('idle')
-        alert(res.message || '提交失败')
+        showToast(res.message || '提交失败', 'error')
       }
     } catch {
       setCommitState('idle')
+      showToast('提交请求异常', 'error')
     } finally {
       setCommitting(false)
     }
-  }, [commit, commitMessage, push, refresh, sessionId, t])
+  }, [commit, commitMessage, push, refresh, sessionId, showToast, t])
 
   const handleCommitKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -328,17 +513,41 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
     }
   }, [handleCommit])
 
+  // Remote sync actions with independent feedback
+  const handleRemoteAction = useCallback(async (kind: 'fetch' | 'pull' | 'push') => {
+    if (remoteBusy) return
+    setRemoteBusy(kind)
+    try {
+      const fn = kind === 'fetch' ? fetchGit : kind === 'pull' ? pull : push
+      const res = await fn(sessionId)
+      if (res.success) {
+        showToast(
+          kind === 'fetch' ? 'Fetch 完成' : kind === 'pull' ? 'Pull 完成' : 'Push 完成',
+          'success',
+        )
+        await refresh()
+      } else {
+        showToast(res.message || `${kind} 失败`, 'error')
+      }
+    } catch {
+      showToast(`${kind} 请求异常`, 'error')
+    } finally {
+      setRemoteBusy(null)
+    }
+  }, [fetchGit, pull, push, refresh, remoteBusy, sessionId, showToast])
+
   // Branch Switch
   const handleCheckoutBranch = useCallback(async (bName: string, create = false) => {
     const res = await checkout(sessionId, bName, create)
     if (res.success) {
       setCreatingBranch(false)
       setNewBranchName('')
+      showToast(`已切换到 ${bName}`, 'success')
       await refresh()
     } else {
-      alert(res.message || '检出失败')
+      showToast(res.message || '检出失败', 'error')
     }
-  }, [checkout, refresh, sessionId])
+  }, [checkout, refresh, sessionId, showToast])
 
 
   // Locate commit in DAG tree and pulse glow
@@ -377,7 +586,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
   const handleCreateTag = useCallback(async () => {
     const name = newTagName.trim()
     if (!name) {
-      alert('请输入标签名称')
+      showToast('请输入标签名称', 'error')
       return
     }
     const targetCommit = newTagCommit.trim() || undefined
@@ -388,23 +597,24 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
       setNewTagName('')
       setNewTagCommit('')
       setNewTagMessage('')
+      showToast(`已创建标签 ${name}`, 'success')
       await refresh()
     } else {
-      alert(res.message || '创建标签失败')
+      showToast(res.message || '创建标签失败', 'error')
     }
-  }, [createTag, newTagCommit, newTagMessage, newTagName, refresh, sessionId])
+  }, [createTag, newTagCommit, newTagMessage, newTagName, refresh, sessionId, showToast])
 
   // Delete Tag
   const handleDeleteTag = useCallback(async (tagName: string) => {
-    if (confirm(t('tag.deleteConfirm', { name: tagName }))) {
-      const res = await deleteTag(sessionId, tagName)
-      if (res.success) {
-        await refresh()
-      } else {
-        alert(res.message || '删除标签失败')
-      }
+    setConfirmDeleteTag(null)
+    const res = await deleteTag(sessionId, tagName)
+    if (res.success) {
+      showToast(`已删除标签 ${tagName}`, 'info')
+      await refresh()
+    } else {
+      showToast(res.message || '删除标签失败', 'error')
     }
-  }, [deleteTag, refresh, sessionId, t])
+  }, [deleteTag, refresh, sessionId, showToast])
 
   // Filtered branches for branch tab
   const filteredLocalBranches = useMemo(() => {
@@ -511,9 +721,10 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
         <div className={css.headerActions}>
           <button
             type="button"
-            className={css.iconButton}
+            className={`${css.iconButton} ${remoteBusy === 'fetch' ? css.spinning : ''}`}
             title={t('actions.fetch')}
-            onClick={() => { void fetchGit(sessionId).then(() => refresh()) }}
+            disabled={remoteBusy !== null}
+            onClick={() => { void handleRemoteAction('fetch') }}
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
               <path d="M1.75 3a.75.75 0 0 0 0 1.5h8.5a3.25 3.25 0 0 1 3.25 3.25v2.44l1.72-1.72a.75.75 0 1 1 1.06 1.06l-3 3a.75.75 0 0 1-1.06 0l-3-3a.75.75 0 1 1 1.06-1.06l1.72 1.72V7.75A1.75 1.75 0 0 0 10.25 6H1.75a.75.75 0 0 0 0-1.5z" />
@@ -521,9 +732,10 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
           </button>
           <button
             type="button"
-            className={css.iconButton}
+            className={`${css.iconButton} ${remoteBusy === 'pull' ? css.spinning : ''}`}
             title="拉取 (Pull)"
-            onClick={() => { void pull(sessionId).then(() => refresh()) }}
+            disabled={remoteBusy !== null}
+            onClick={() => { void handleRemoteAction('pull') }}
           >
 
             <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
@@ -532,9 +744,10 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
           </button>
           <button
             type="button"
-            className={css.iconButton}
+            className={`${css.iconButton} ${remoteBusy === 'push' ? css.spinning : ''}`}
             title="推送 (Push)"
-            onClick={() => { void push(sessionId).then(() => refresh()) }}
+            disabled={remoteBusy !== null}
+            onClick={() => { void handleRemoteAction('push') }}
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
               <path d="M2.97 7.78a.75.75 0 0 1 0-1.06l4.5-4.5a.75.75 0 0 1 1.06 0l4.5 4.5a.75.75 0 1 1-1.06 1.06L8.5 4.31v8.94a.75.75 0 0 1-1.5 0V4.31L3.53 7.78a.75.75 0 0 1-1.06 0z" />
@@ -600,6 +813,16 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
         </button>
       </div>
 
+      {toast && (
+        <div
+          className={`${css.toastBar} ${
+            toast.kind === 'error' ? css.toastError : toast.kind === 'success' ? css.toastSuccess : css.toastInfo
+          }`}
+        >
+          <span>{toast.message}</span>
+        </div>
+      )}
+
       {locatedNotice && (
         <div className={css.locatedToast}>
           <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" style={{ flexShrink: 0 }}>
@@ -645,33 +868,36 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                       </div>
                     </div>
                     <div className={css.fileList}>
-                      {status.staged.map(f => (
-                        <div
-                          key={`staged-${f.path}`}
-                          className={css.fileItem}
-                          onClick={() => { void handleViewDiff(f.path, true) }}
-                        >
-                          <div className={css.fileLeft}>
-                            <span className={`${css.statusBadge} ${css.statusA}`}>
-                              {f.status[0]?.toUpperCase() ?? 'M'}
-                            </span>
-                            <span className={css.fileName}>{f.path}</span>
+                      {status.staged.map(f => {
+                        const isSelected = selectedFileDiff?.path === f.path && selectedFileDiff.staged === true
+                        return (
+                          <div
+                            key={`staged-${f.path}`}
+                            className={`${css.fileItem} ${isSelected ? css.fileItemSelected : ''}`}
+                            onClick={() => { void handleViewDiff(f.path, true) }}
+                          >
+                            <div className={css.fileLeft}>
+                              <span className={`${css.statusBadge} ${css.statusA}`}>
+                                {f.status[0]?.toUpperCase() ?? 'M'}
+                              </span>
+                              <SplitFilePath path={f.path} />
+                            </div>
+                            <div className={css.fileItemActions}>
+                              <button
+                                type="button"
+                                className={css.fileMiniBtn}
+                                title={t('actions.unstage')}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void handleUnstage([f.path])
+                                }}
+                              >
+                                -
+                              </button>
+                            </div>
                           </div>
-                          <div className={css.fileItemActions}>
-                            <button
-                              type="button"
-                              className={css.fileMiniBtn}
-                              title={t('actions.unstage')}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void handleUnstage([f.path])
-                              }}
-                            >
-                              -
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        )
+                      })}
                     </div>
                   </div>
                 )}
@@ -696,44 +922,73 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                       </div>
                     </div>
                     <div className={css.fileList}>
-                      {status.unstaged.map(f => (
-                        <div
-                          key={`unstaged-${f.path}`}
-                          className={css.fileItem}
-                          onClick={() => { void handleViewDiff(f.path, false) }}
-                        >
-                          <div className={css.fileLeft}>
-                            <span className={`${css.statusBadge} ${css.statusM}`}>
-                              {f.status[0]?.toUpperCase() ?? 'M'}
-                            </span>
-                            <span className={css.fileName}>{f.path}</span>
+                      {status.unstaged.map(f => {
+                        const isSelected = selectedFileDiff?.path === f.path && selectedFileDiff.staged === false
+                        const isConfirmingDiscard = confirmDiscardPath === f.path
+                        return (
+                          <div
+                            key={`unstaged-${f.path}`}
+                            className={`${css.fileItem} ${isSelected ? css.fileItemSelected : ''}`}
+                            onClick={() => { void handleViewDiff(f.path, false) }}
+                          >
+                            <div className={css.fileLeft}>
+                              <span className={`${css.statusBadge} ${css.statusM}`}>
+                                {f.status[0]?.toUpperCase() ?? 'M'}
+                              </span>
+                              <SplitFilePath path={f.path} />
+                            </div>
+                            <div className={`${css.fileItemActions} ${isConfirmingDiscard ? css.fileItemActionsVisible : ''}`}>
+                              <button
+                                type="button"
+                                className={css.fileMiniBtn}
+                                title={t('actions.stage')}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void handleStage([f.path])
+                                }}
+                              >
+                                +
+                              </button>
+                              {isConfirmingDiscard ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className={`${css.actionTextBtn} ${css.dangerTextBtn}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      void handleDiscard([f.path])
+                                    }}
+                                  >
+                                    {t('common.confirmDiscard')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={css.actionTextBtn}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setConfirmDiscardPath(null)
+                                    }}
+                                  >
+                                    {t('common.cancel')}
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className={css.fileMiniBtn}
+                                  title={t('actions.discard')}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setConfirmDiscardPath(f.path)
+                                  }}
+                                >
+                                  ↺
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className={css.fileItemActions}>
-                            <button
-                              type="button"
-                              className={css.fileMiniBtn}
-                              title={t('actions.stage')}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void handleStage([f.path])
-                              }}
-                            >
-                              +
-                            </button>
-                            <button
-                              type="button"
-                              className={css.fileMiniBtn}
-                              title={t('actions.discard')}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void handleDiscard([f.path])
-                              }}
-                            >
-                              ↺
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        )
+                      })}
                     </div>
                   </div>
                 )}
@@ -748,31 +1003,34 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                       </div>
                     </div>
                     <div className={css.fileList}>
-                      {status.untracked.map(f => (
-                        <div
-                          key={`untracked-${f.path}`}
-                          className={css.fileItem}
-                          onClick={() => { void handleViewDiff(f.path, false) }}
-                        >
-                          <div className={css.fileLeft}>
-                            <span className={`${css.statusBadge} ${css.statusU}`}>?</span>
-                            <span className={css.fileName}>{f.path}</span>
+                      {status.untracked.map(f => {
+                        const isSelected = selectedFileDiff?.path === f.path && selectedFileDiff.staged === false
+                        return (
+                          <div
+                            key={`untracked-${f.path}`}
+                            className={`${css.fileItem} ${isSelected ? css.fileItemSelected : ''}`}
+                            onClick={() => { void handleViewDiff(f.path, false) }}
+                          >
+                            <div className={css.fileLeft}>
+                              <span className={`${css.statusBadge} ${css.statusU}`}>?</span>
+                              <SplitFilePath path={f.path} />
+                            </div>
+                            <div className={css.fileItemActions}>
+                              <button
+                                type="button"
+                                className={css.fileMiniBtn}
+                                title={t('actions.stage')}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void handleStage([f.path])
+                                }}
+                              >
+                                +
+                              </button>
+                            </div>
                           </div>
-                          <div className={css.fileItemActions}>
-                            <button
-                              type="button"
-                              className={css.fileMiniBtn}
-                              title={t('actions.stage')}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void handleStage([f.path])
-                              }}
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        )
+                      })}
                     </div>
                   </div>
                 )}
@@ -800,7 +1058,13 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                     onChange={(e) => { setCommitMessage(e.target.value) }}
                     onKeyDown={handleCommitKeyDown}
                   />
-                  <div className={css.commitButtonRow}>
+                  <div className={css.commitFooterRow}>
+                    <span className={css.commitStagedHint}>
+                      {stagedCount > 0
+                        ? t('commit.stagedHint', { count: stagedCount })
+                        : t('commit.noStagedHint')}
+                    </span>
+                    <div className={css.commitButtonRow}>
                     <button
                       type="button"
                       className={css.commitPushBtn}
@@ -835,30 +1099,47 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                       )}
                     </button>
                   </div>
+                  </div>
                 </div>
               </>
             )}
 
             {/* Active File Diff Inspector Drawer */}
             {selectedFileDiff && (
-              <div className={css.diffDrawer}>
+              <div ref={diffDrawerRef} className={css.diffDrawer}>
                 <div className={css.diffDrawerHeader}>
-                  <span className={css.diffFilePath}>
+                  <span className={css.diffFilePath} title={selectedFileDiff.path}>
                     <span>📄</span>
-                    <span>{selectedFileDiff.path}</span>
+                    <SplitFilePath path={selectedFileDiff.path} />
                     <span className={`${css.statusBadge} ${selectedFileDiff.staged ? css.statusA : css.statusM}`} style={{ width: 'auto', padding: '0 4px' }}>
                       {selectedFileDiff.staged ? '已暂存' : '工作区'}
                     </span>
                   </span>
-                  <button
-                    type="button"
-                    className={css.actionTextBtn}
-                    onClick={() => { setSelectedFileDiff(null) }}
-                  >
-                    关闭 ✕
-                  </button>
+                  <div className={css.diffToolbarActions}>
+                    <button
+                      type="button"
+                      className={css.actionTextBtn}
+                      onClick={() => { setDiffWrapLines(w => !w) }}
+                    >
+                      {diffWrapLines ? t('diff.nowrap') : t('diff.wrap')}
+                    </button>
+                    <button
+                      type="button"
+                      className={css.actionTextBtn}
+                      onClick={() => { setDiffModalOpen(true) }}
+                    >
+                      ⤢ {t('diff.expand')}
+                    </button>
+                    <button
+                      type="button"
+                      className={css.actionTextBtn}
+                      onClick={() => { setSelectedFileDiff(null) }}
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
-                <DiffViewer diffText={selectedFileDiff.diff} />
+                <DiffViewer diffText={selectedFileDiff.diff} wrapLines={diffWrapLines} />
               </div>
             )}
           </>
@@ -866,13 +1147,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
 
         {/* TAB 2: DAG Topology Tree & Log (Workstation Grade) */}
         {activeTab === 'tree' && (
-          <div style={{
-            display: 'flex',
-            flexDirection: 'column',
-            flex: '1 1 auto',
-            minHeight: 0,
-            overflow: 'hidden',
-          }}>
+          <div className={css.treeTabWrapper}>
             {/* Top Filter and Mainline Toggle Bar */}
             <div className={css.treeFilterRow}>
               <input
@@ -1025,7 +1300,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
 
                         {/* Col 2: Subject & Ref Badges & Conventional Commits */}
                         <div className={css.subjectCol}>
-                          {c.refs?.map((ref, idx) => {
+                          {c.refs && c.refs.slice(0, 2).map((ref, idx) => {
                             let refClass = css.refBranch
                             const isTag = ref.startsWith('tag: ')
                             const refText = isTag ? ref.slice(5) : ref
@@ -1043,10 +1318,18 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                                     <path d="M1 7.775V2.75C1 1.784 1.784 1 2.75 1h5.025c.464 0 .91.184 1.238.513l6.25 6.25a1.75 1.75 0 0 1 0 2.474l-5.026 5.026a1.75 1.75 0 0 1-2.474 0l-6.25-6.25A1.752 1.752 0 0 1 1 7.775zm1.5 0c0 .066.026.13.073.177l6.25 6.25a.25.25 0 0 0 .354 0l5.025-5.025a.25.25 0 0 0 0-.354l-6.25-6.25a.25.25 0 0 0-.177-.073H2.75a.25.25 0 0 0-.25.25v5.025zM6 4.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z" />
                                   </svg>
                                 )}
-                                {refText}
+                                <span className={css.refBadgeText}>{refText}</span>
                               </span>
                             )
                           })}
+                          {c.refs && c.refs.length > 2 && (
+                            <span
+                              className={`${css.refBadge} ${css.refMoreBadge}`}
+                              title={c.refs.join(', ')}
+                            >
+                              +{c.refs.length - 2}
+                            </span>
+                          )}
                           {parsed.type && (
                             <span className={`${css.typeBadge} ${getTypeBadgeClass(parsed.type)}`}>
                               {parsed.type}
@@ -1062,9 +1345,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                               type="button"
                               className={css.treeActionBtn}
                               title="复制完整 SHA"
-                              onClick={() => {
-                                void navigator.clipboard.writeText(c.hash)
-                              }}
+                              onClick={() => { copyText(c.hash, c.shortHash) }}
                             >
                               SHA
                             </button>
@@ -1212,13 +1493,13 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                       <div className={css.detailsMetaRow}>
                         <span className={css.detailsMetaLabel}>Commit SHA</span>
                         <span
-                          className={css.tagShaPill}
-                          title="点击复制完整 SHA"
+                          className={`${css.tagShaPill} ${css.detailShaPill}`}
+                          title={`点击复制完整 SHA: ${commitDetail.commit.hash}`}
                           onClick={() => {
-                            void navigator.clipboard.writeText(commitDetail.commit.hash)
+                            copyText(commitDetail.commit.hash, commitDetail.commit.shortHash)
                           }}
                         >
-                          {commitDetail.commit.hash.slice(0, 13)}
+                          {commitDetail.commit.hash}
                         </span>
                       </div>
                       {commitDetail.parents && commitDetail.parents.length > 0 && (
@@ -1252,73 +1533,95 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                         </span>
                       </div>
                       <div className={css.detailFilesList}>
-                        {commitDetail.files.map(f => (
-                          <div
-                            key={f.path}
-                            className={css.detailFileItem}
-                            onClick={() => { void handleViewDiff(f.path, false, commitDetail.commit.hash) }}
-                          >
-                            <div className={css.fileLeft}>
-                              <span
-                                className={`${css.statusBadge} ${
-                                  f.status === 'added' ? css.statusA : f.status === 'deleted' ? css.statusD : css.statusM
-                                }`}
-                              >
-                                {f.status[0]?.toUpperCase() ?? 'M'}
+                        {commitDetail.files.map(f => {
+                          const isSelected = selectedFileDiff?.path === f.path
+                          return (
+                            <div
+                              key={f.path}
+                              className={`${css.detailFileItem} ${isSelected ? css.fileItemSelected : ''}`}
+                              onClick={() => { void handleViewDiff(f.path, false, commitDetail.commit.hash) }}
+                            >
+                              <div className={css.fileLeft}>
+                                <span
+                                  className={`${css.statusBadge} ${
+                                    f.status === 'added' ? css.statusA : f.status === 'deleted' ? css.statusD : css.statusM
+                                  }`}
+                                >
+                                  {f.status[0]?.toUpperCase() ?? 'M'}
+                                </span>
+                                <SplitFilePath path={f.path} />
+                              </div>
+                              <span className={css.numstat}>
+                                <span className={css.addStat}>+{f.additions}</span>
+                                <span className={css.delStat}>-{f.deletions}</span>
                               </span>
-                              <span className={css.fileName}>{f.path}</span>
                             </div>
-                            <span className={css.numstat}>
-                              <span className={css.addStat}>+{f.additions}</span>
-                              <span className={css.delStat}>-{f.deletions}</span>
-                            </span>
-                          </div>
-                        ))}
+                          )
+                        })}
                       </div>
                     </div>
 
                     {/* Diff Preview if selected file */}
                     {selectedFileDiff && (
                       <div style={{ marginTop: '6px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                          <span style={{ fontSize: '11px', fontWeight: 600 }}>差异: {selectedFileDiff.path}</span>
-                          <button
-                            type="button"
-                            className={css.actionTextBtn}
-                            onClick={() => { setSelectedFileDiff(null) }}
-                          >
-                            关闭
-                          </button>
+                        <div className={css.diffDrawerHeader}>
+                          <span className={css.diffFilePath} title={selectedFileDiff.path}>
+                            <SplitFilePath path={selectedFileDiff.path} />
+                          </span>
+                          <div className={css.diffToolbarActions}>
+                            <button
+                              type="button"
+                              className={css.actionTextBtn}
+                              onClick={() => { setDiffWrapLines(w => !w) }}
+                            >
+                              {diffWrapLines ? t('diff.nowrap') : t('diff.wrap')}
+                            </button>
+                            <button
+                              type="button"
+                              className={css.actionTextBtn}
+                              onClick={() => { setDiffModalOpen(true) }}
+                            >
+                              ⤢ {t('diff.expand')}
+                            </button>
+                            <button
+                              type="button"
+                              className={css.actionTextBtn}
+                              onClick={() => { setSelectedFileDiff(null) }}
+                            >
+                              ✕
+                            </button>
+                          </div>
                         </div>
-                        <DiffViewer diffText={selectedFileDiff.diff} />
+                        <DiffViewer diffText={selectedFileDiff.diff} wrapLines={diffWrapLines} />
                       </div>
                     )}
 
-                    {/* Bottom Actions */}
-                    <div className={css.detailsBottomActions}>
-                      <button
-                        type="button"
-                        className={css.actionTextBtn}
-                        style={{ flex: 1, padding: '5px' }}
-                        onClick={() => {
-                          void handleCheckoutBranch(commitDetail.commit.shortHash)
-                        }}
-                      >
-                        {t('detail.checkout')}
-                      </button>
-                      <button
-                        type="button"
-                        className={css.commitBtn}
-                        style={{ flex: 1, padding: '5px' }}
-                        onClick={() => {
-                          setNewTagCommit(commitDetail.commit.shortHash)
-                          setCreatingTag(true)
-                          setActiveTab('tags')
-                        }}
-                      >
-                        {t('detail.createBranchOrTag')}
-                      </button>
-                    </div>
+                  </div>
+
+                  {/* Bottom Actions (Pinned to bottom of detailsPane) */}
+                  <div className={css.detailsBottomActions}>
+                    <button
+                      type="button"
+                      className={css.actionTextBtn}
+                      style={{ flex: 1, padding: '5px' }}
+                      onClick={() => {
+                        void handleCheckoutBranch(commitDetail.commit.shortHash)
+                      }}
+                    >
+                      {t('detail.checkout')}
+                    </button>
+                    <button
+                      type="button"
+                      className={css.commitBtn}
+                      style={{ flex: 1, padding: '5px' }}
+                      onClick={() => {
+                        setNewTagCommit(commitDetail.commit.shortHash)
+                        setCreatingTag(true)
+                        setActiveTab('tags')
+                      }}
+                    >
+                      {t('detail.createBranchOrTag')}
+                    </button>
                   </div>
                 </div>
               )}
@@ -1417,17 +1720,53 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                   <div
                     key={b.name}
                     className={`${css.branchItem} ${b.isCurrent ? css.branchItemActive : ''}`}
-                    onClick={() => {
-                      if (!b.isCurrent) void handleCheckoutBranch(b.name)
-                    }}
                   >
-                    <div className={css.fileLeft}>
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" style={{ flexShrink: 0, opacity: b.isCurrent ? 1 : 0.65 }}>
+                    <div className={css.branchLeft}>
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" style={{ flexShrink: 0, marginTop: '2px', opacity: b.isCurrent ? 1 : 0.65 }}>
                         <path d="M11.75 2.5a1.75 1.75 0 1 0-2.45 1.606V6.5a1.5 1.5 0 0 1-1.5 1.5H5.8A2.75 2.75 0 0 0 3.5 6.25V4.106a1.75 1.75 0 1 0-1.5 0v7.788a1.75 1.75 0 1 0 1.5 0V8.25A1.25 1.25 0 0 1 4.75 7h3a3 3 0 0 0 3-3V4.106a1.75 1.75 0 0 0 1-1.606z" />
                       </svg>
-                      <span style={{ fontWeight: b.isCurrent ? 600 : 400 }}>{b.name}</span>
+                      <div className={css.branchInfoStack}>
+                        <span className={css.branchNameText} style={{ fontWeight: b.isCurrent ? 600 : 400 }} title={b.name}>
+                          {b.name}
+                        </span>
+                        {(b.upstream || (b.ahead ?? 0) > 0 || (b.behind ?? 0) > 0) && (
+                          <div className={css.branchMetaLine}>
+                            {b.upstream && (
+                              <span className={css.branchUpstreamText} title={`上游: ${b.upstream}`}>
+                                → {b.upstream}
+                              </span>
+                            )}
+                            {((b.ahead ?? 0) > 0 || (b.behind ?? 0) > 0) && (
+                              <span className={css.statusAheadBehind}>
+                                {(b.ahead ?? 0) > 0 && <span className={css.aheadText}>↑{b.ahead}</span>}
+                                {(b.behind ?? 0) > 0 && <span className={css.behindText}>↓{b.behind}</span>}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    {b.isCurrent && <span className={css.branchCurrentTag}>当前检出</span>}
+                    <div className={css.branchItemActions}>
+                      <button
+                        type="button"
+                        className={css.actionTextBtn}
+                        title="复制分支名"
+                        onClick={() => { copyText(b.name) }}
+                      >
+                        复制
+                      </button>
+                      {b.isCurrent ? (
+                        <span className={css.branchCurrentTag}>当前检出</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={css.primaryPillBtnSmall}
+                          onClick={() => { void handleCheckoutBranch(b.name) }}
+                        >
+                          {t('detail.checkout').split(' ')[0]}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1444,13 +1783,29 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                     <div
                       key={b.name}
                       className={css.branchItem}
-                      onClick={() => { void handleCheckoutBranch(b.name) }}
                     >
                       <div className={css.fileLeft}>
                         <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" style={{ flexShrink: 0, opacity: 0.6 }}>
                           <path d="M10.25 10a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5a.75.75 0 0 1 .75-.75zm-4.5 0a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5a.75.75 0 0 1 .75-.75zM13.5 6.5A4.496 4.496 0 0 0 9 2.062a4.5 4.5 0 0 0-4.382 3.447A4.002 4.002 0 0 0 1 9.5a4 4 0 0 0 4 4h7a3.5 3.5 0 0 0 1.5-6.67z" />
                         </svg>
-                        <span>{b.name}</span>
+                        <span className={css.branchNameText} title={b.name}>{b.name}</span>
+                      </div>
+                      <div className={css.branchItemActions}>
+                        <button
+                          type="button"
+                          className={css.actionTextBtn}
+                          title="复制分支名"
+                          onClick={() => { copyText(b.name) }}
+                        >
+                          复制
+                        </button>
+                        <button
+                          type="button"
+                          className={css.primaryPillBtnSmall}
+                          onClick={() => { void handleCheckoutBranch(b.name) }}
+                        >
+                          检出
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -1555,6 +1910,9 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                 {filteredTags.map(tag => {
                   const avatar = getAuthorAvatar(tag.author)
                   const parsedMsg = tag.message ? parseConventionalCommit(tag.message) : undefined
+                  const isConfirmingDelete = confirmDeleteTag === tag.name
+                  const isMsgExpanded = Boolean(expandedTagMessages[tag.name])
+                  const hasLongMsg = Boolean(tag.message && (tag.message.includes('\n') || tag.message.length > 60))
 
                   return (
                     <div key={tag.name} className={css.tagCard}>
@@ -1566,7 +1924,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                           </svg>
                           <span
                             className={css.tagName}
-                            title="点击在图谱中定位"
+                            title={`${tag.name} (点击在图谱中定位)`}
                             onClick={() => { void handleLocateCommit(tag.commitHash, tag.name) }}
                           >
                             {tag.name}
@@ -1617,40 +1975,71 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                               type="button"
                               className={css.tagActionIconBtn}
                               title={t('tag.copyName')}
-                              onClick={() => {
-                                void navigator.clipboard.writeText(tag.name)
-                              }}
+                              onClick={() => { copyText(tag.name) }}
                             >
                               <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
                                 <path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5z" />
                                 <path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25v-7.5zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5z" />
                               </svg>
                             </button>
-                            <button
-                              type="button"
-                              className={`${css.tagActionIconBtn} ${css.tagActionDelete}`}
-                              title={t('tag.deleteBtn')}
-                              onClick={() => { void handleDeleteTag(tag.name) }}
-                            >
-                              <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-                                <path d="M11 1.75V3h3.25a.75.75 0 0 1 0 1.5h-.878l-.78 10.138A1.75 1.75 0 0 1 10.846 16H5.154a1.75 1.75 0 0 1-1.746-1.612L2.628 4.5H1.75a.75.75 0 0 1 0-1.5H5V1.75C5 .784 5.784 0 6.75 0h2.5C10.216 0 11 .784 11 1.75zM6.5 1.5a.25.25 0 0 0-.25.25V3h3.5V1.75a.25.25 0 0 0-.25-.25h-3zM4.133 4.5l.76 9.877a.25.25 0 0 0 .249.23h5.716a.25.25 0 0 0 .249-.23l.76-9.877H4.133z" />
-                              </svg>
-                            </button>
+                            {isConfirmingDelete ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className={`${css.actionTextBtn} ${css.dangerTextBtn}`}
+                                  onClick={() => { void handleDeleteTag(tag.name) }}
+                                >
+                                  {t('common.confirm')}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={css.actionTextBtn}
+                                  onClick={() => { setConfirmDeleteTag(null) }}
+                                >
+                                  {t('common.cancel')}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className={`${css.tagActionIconBtn} ${css.tagActionDelete}`}
+                                title={t('tag.deleteBtn')}
+                                onClick={() => { setConfirmDeleteTag(tag.name) }}
+                              >
+                                <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+                                  <path d="M11 1.75V3h3.25a.75.75 0 0 1 0 1.5h-.878l-.78 10.138A1.75 1.75 0 0 1 10.846 16H5.154a1.75 1.75 0 0 1-1.746-1.612L2.628 4.5H1.75a.75.75 0 0 1 0-1.5H5V1.75C5 .784 5.784 0 6.75 0h2.5C10.216 0 11 .784 11 1.75zM6.5 1.5a.25.25 0 0 0-.25.25V3h3.5V1.75a.25.25 0 0 0-.25-.25h-3zM4.133 4.5l.76 9.877a.25.25 0 0 0 .249.23h5.716a.25.25 0 0 0 .249-.23l.76-9.877H4.133z" />
+                                </svg>
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
 
-                      {/* Row 2: Tag Message with Optional Conventional Badge */}
+                      {/* Row 2: Tag Message with Optional Conventional Badge & Expand Toggle */}
                       {tag.message && (
-                        <div className={css.tagMessageRow} title={tag.message}>
+                        <div className={css.tagMessageRow}>
                           {parsedMsg?.type && (
                             <span className={`${css.typeBadge} ${getTypeBadgeClass(parsedMsg.type)}`}>
                               {parsedMsg.type}
                             </span>
                           )}
-                          <span className={css.tagMessageText}>
+                          <span
+                            className={`${css.tagMessageText} ${isMsgExpanded ? css.tagMessageTextExpanded : ''}`}
+                            title={tag.message}
+                          >
                             {parsedMsg?.type ? parsedMsg.cleanSubject : tag.message}
                           </span>
+                          {hasLongMsg && (
+                            <button
+                              type="button"
+                              className={css.tagExpandBtn}
+                              onClick={() => {
+                                setExpandedTagMessages(prev => ({ ...prev, [tag.name]: !prev[tag.name] }))
+                              }}
+                            >
+                              {isMsgExpanded ? t('diff.collapse') : '展开'}
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1661,6 +2050,17 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
           </div>
         )}
       </div>
+
+      {/* Expanded Diff Modal */}
+      {diffModalOpen && selectedFileDiff && (
+        <DiffModal
+          file={selectedFileDiff}
+          wrapLines={diffWrapLines}
+          onToggleWrap={() => { setDiffWrapLines(w => !w) }}
+          onClose={() => { setDiffModalOpen(false) }}
+          t={t}
+        />
+      )}
     </div>
   )
 })

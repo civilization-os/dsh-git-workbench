@@ -90,6 +90,16 @@ export const zh = {
   'footer.syncNormal': '分支已与远程同步',
   'footer.ahead': '领先远程 {count} 个提交',
   'footer.behind': '落后远程 {count} 个提交',
+  'diff.wrap': '自动换行',
+  'diff.nowrap': '横向滚动',
+  'diff.expand': '放大查看',
+  'diff.collapse': '收起',
+  'common.copied': '已复制: {text}',
+  'common.confirmDiscard': '确认放弃？',
+  'common.confirm': '确认',
+  'common.cancel': '取消',
+  'commit.stagedHint': '将提交 {count} 个已暂存文件',
+  'commit.noStagedHint': '请先暂存（+）需要提交的文件',
 } satisfies Record<string, string>
 
 export type GitViewKey = keyof typeof zh
@@ -180,4 +190,14 @@ export const en = {
   'footer.syncNormal': 'Branch in sync',
   'footer.ahead': '{count} ahead of remote',
   'footer.behind': '{count} behind remote',
+  'diff.wrap': 'Wrap lines',
+  'diff.nowrap': 'Horizontal scroll',
+  'diff.expand': 'Expand view',
+  'diff.collapse': 'Collapse',
+  'common.copied': 'Copied: {text}',
+  'common.confirmDiscard': 'Discard?',
+  'common.confirm': 'Confirm',
+  'common.cancel': 'Cancel',
+  'commit.stagedHint': 'Will commit {count} staged file(s)',
+  'commit.noStagedHint': 'Stage (+) files before committing',
 } satisfies Record<GitViewKey, string>
