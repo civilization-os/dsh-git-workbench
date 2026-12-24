@@ -224,4 +224,15 @@ describe('git host plugin', () => {
 
     await ctx.fiber.dispose()
   })
+
+  it('preserves UTF-8 Chinese filenames in git status without octal escaping', async () => {
+    testDir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-git-zh-')))
+    const repo = join(testDir, 'repo')
+    await mkdir(repo, { recursive: true })
+    await exec('git', ['init'], { cwd: repo })
+    const zhName = '中文说明文档.md'
+    await writeFile(join(repo, zhName), '# 你好\n', 'utf8')
+    const st = await getGitStatus(repo)
+    expect(st.untracked.some(f => f.path === zhName)).toBe(true)
+  })
 })

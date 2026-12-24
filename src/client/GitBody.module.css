@@ -9,7 +9,7 @@
   color: var(--dsw-alias-label-primary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: 1.5;
-  user-select: none;
+  user-select: text;
   background: transparent;
 }
 
@@ -502,17 +502,72 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* Commit Box (IDEA Style with Conventional Chips & Morphing State) */
+/* Commit Box (Sticky bottom opaque console so users never need to scroll past 50+ files) */
 .commitBox {
+  position: sticky;
+  bottom: -8px;
+  z-index: 6;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
   gap: 8px;
-  padding: 10px;
-  border-radius: var(--dsw-radius-md);
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  padding: 10px 10px 10px;
+  margin: 6px -10px -8px;
+  border-radius: 0;
+  border-top: 1px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 0;
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-container-bg, #ffffff));
+  box-shadow: 0 -6px 18px color-mix(in srgb, #000000 7%, transparent);
+}
+
+.changesFilterBar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.changesFilterInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 26px 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
+  background: var(--dsw-alias-bg-layer-2, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.changesFilterInput:focus {
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+}
+
+.changesFilterClear {
+  position: absolute;
+  right: 6px;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
   background: transparent;
-  margin-top: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.changesFilterClear:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 .conventionalChipsRow {
@@ -691,7 +746,7 @@
   cursor: pointer;
   color: var(--dsw-alias-label-primary);
   transition: background 0.12s ease;
-  user-select: none;
+  user-select: text;
 }
 
 .treeRow:hover {
@@ -1460,8 +1515,8 @@
 }
 
 .tagActionDelete:hover {
-  color: var(--dsw-alias-state-danger-primary);
-  background: color-mix(in srgb, var(--dsw-alias-state-danger-primary) 15%, transparent);
+  color: var(--dsw-alias-state-error-primary, #ef4444);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 14%, transparent);
 }
 
 .tagMessageRow {
@@ -1618,7 +1673,7 @@
 /* Columnar Grid Table Header */
 .treeTableHeader {
   display: grid;
-  grid-template-columns: var(--git-graph-col-width, 48px) minmax(160px, 1fr) 105px 80px 68px;
+  grid-template-columns: var(--git-graph-col-width, 48px) minmax(180px, 1fr) 88px 66px 64px;
   align-items: center;
   gap: 8px;
   height: 28px;
@@ -1645,7 +1700,7 @@
   position: relative;
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: var(--git-graph-col-width, 48px) minmax(160px, 1fr) 105px 80px 68px;
+  grid-template-columns: var(--git-graph-col-width, 48px) minmax(180px, 1fr) 88px 66px 64px;
   align-items: center;
   gap: 8px;
   min-height: 28px;
@@ -1657,7 +1712,7 @@
   font-size: 12px;
   cursor: pointer;
   transition: background 0.1s ease;
-  user-select: none;
+  user-select: text;
 }
 
 .treeRowGrid:hover {
@@ -1693,21 +1748,21 @@
 }
 
 .typeFeat {
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);
   color: var(--dsw-alias-state-success-primary);
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 36%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 24%, transparent);
 }
 
 .typeFix {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
   color: var(--dsw-alias-state-error-primary);
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 36%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 24%, transparent);
 }
 
 .typeStyle, .typeRefactor {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
   color: var(--dsw-alias-state-business-primary);
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 36%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent);
 }
 
 .typeRelease {

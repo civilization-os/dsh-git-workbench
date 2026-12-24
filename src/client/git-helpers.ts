@@ -106,6 +106,30 @@ export function formatFullDate(dateStr: string): string {
   return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`
 }
 
+/**
+ * Format date string into compact localized relative time (e.g. "5个月前" / "5 months ago").
+ */
+export function formatRelativeDate(dateStr?: string, fallback?: string): string {
+  if (!dateStr) return fallback ?? ''
+  const d = new Date(dateStr)
+  if (Number.isNaN(d.getTime())) return fallback ?? dateStr
+  const isZh = typeof navigator === 'undefined' || !navigator.language || navigator.language.toLowerCase().startsWith('zh')
+  if (!isZh && fallback) return fallback
+
+  const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000))
+  if (diffSec < 60) return isZh ? '刚刚' : 'just now'
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return isZh ? `${diffMin}分钟前` : `${diffMin}m ago`
+  const diffHour = Math.floor(diffMin / 60)
+  if (diffHour < 24) return isZh ? `${diffHour}小时前` : `${diffHour}h ago`
+  const diffDay = Math.floor(diffHour / 24)
+  if (diffDay < 30) return isZh ? `${diffDay}天前` : `${diffDay}d ago`
+  const diffMonth = Math.floor(diffDay / 30)
+  if (diffMonth < 12) return isZh ? `${diffMonth}个月前` : `${diffMonth}mo ago`
+  const diffYear = Math.floor(diffDay / 365)
+  return isZh ? `${diffYear}年前` : `${diffYear}y ago`
+}
+
 export const GRAPH_LANE_PALETTE = [
   '#388bfd', // 0: Mainline Blue
   '#3fb950', // 1: Emerald Green

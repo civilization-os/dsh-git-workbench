@@ -72,6 +72,7 @@ export const GitBranchPill = memo(function GitBranchPill({
   const [creatingBranch, setCreatingBranch] = useState(false)
   const [newBranchName, setNewBranchName] = useState('')
   const [switching, setSwitching] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const anchorRef = useRef<HTMLSpanElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
@@ -95,8 +96,18 @@ export const GitBranchPill = memo(function GitBranchPill({
 
   useEffect(() => {
     void refresh()
-    const timer = setInterval(() => { void refresh() }, 5000)
-    return () => { clearInterval(timer) }
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      void refresh()
+    }, 10_000)
+    const onVisible = () => {
+      if (typeof document !== 'undefined' && !document.hidden) void refresh()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [refresh])
 
   // Recalculate popover position relative to anchor button
@@ -145,6 +156,7 @@ export const GitBranchPill = memo(function GitBranchPill({
     if (!checkout || switching) return
 
     setSwitching(true)
+    setActionError(null)
     try {
       const res = await checkout(sessionId, branchName, create)
       if (res.success) {
@@ -153,8 +165,10 @@ export const GitBranchPill = memo(function GitBranchPill({
         setNewBranchName('')
         await refresh()
       } else {
-        alert(res.message ?? 'Checkout failed')
+        setActionError(res.message ?? '切换分支失败')
       }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : '切换分支失败')
     } finally {
       setSwitching(false)
     }
@@ -280,6 +294,12 @@ export const GitBranchPill = memo(function GitBranchPill({
                   onChange={(e) => { setNewBranchName(e.target.value) }}
                   onKeyDown={handleCreateBranchKeyDown}
                 />
+              </div>
+            )}
+
+            {actionError && (
+              <div className={css.errorTip} role="alert">
+                {actionError}
               </div>
             )}
           </div>

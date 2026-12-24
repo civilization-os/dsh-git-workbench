@@ -18,6 +18,7 @@ import type {
 import {
   computeDagGraph,
   formatFullDate,
+  formatRelativeDate,
   getAuthorAvatar,
   parseConventionalCommit,
 } from './git-helpers.ts'
@@ -307,6 +308,22 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
   // Inline Toast & Confirmation States (replaces blocking alert/confirm)
   const [toast, setToast] = useState<{ message: string; kind: 'info' | 'success' | 'error' } | null>(null)
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
+  const scheduleTimer = useCallback((fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      timersRef.current.delete(id)
+      fn()
+    }, ms)
+    timersRef.current.add(id)
+    return id
+  }, [])
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+      for (const id of timersRef.current) clearTimeout(id)
+      timersRef.current.clear()
+    }
+  }, [])
   const [confirmDiscardPath, setConfirmDiscardPath] = useState<string | null>(null)
   const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null)
   const [expandedTagMessages, setExpandedTagMessages] = useState<Record<string, boolean>>({})
@@ -337,6 +354,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
   const [locatedNotice, setLocatedNotice] = useState<string | null>(null)
 
   // Tree Filter & Search State
+  const [changesFilter, setChangesFilter] = useState('')
   const [treeSearch, setTreeSearch] = useState('')
   const [filterMode, setFilterMode] = useState<'all' | 'mainline'>('all')
 
@@ -405,7 +423,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
         diff: res.rawDiff,
       })
       if (!commitHash) {
-        setTimeout(() => {
+        scheduleTimer(() => {
           diffDrawerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
         }, 40)
       }
@@ -491,7 +509,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
           showToast(t('commit.success'), 'success')
         }
         await refresh()
-        setTimeout(() => {
+        scheduleTimer(() => {
           setCommitState('idle')
         }, 1200)
       } else {
@@ -569,14 +587,14 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
       setHighlightedCommitHash(found.hash)
       if (tagName) {
         setLocatedNotice(t('tag.locatedNotice', { name: tagName }))
-        setTimeout(() => { setLocatedNotice(null) }, 3000)
+        scheduleTimer(() => { setLocatedNotice(null) }, 3000)
       }
       void handleSelectCommit(found.hash)
-      setTimeout(() => {
+      scheduleTimer(() => {
         const el = document.getElementById(`git-commit-${found.hash}`)
         el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
       }, 50)
-      setTimeout(() => {
+      scheduleTimer(() => {
         setHighlightedCommitHash(null)
       }, 3500)
     }
@@ -694,6 +712,10 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
   const unstagedCount = status.unstaged.length
   const untrackedCount = status.untracked.length
   const totalChanges = status.totalChanges
+  const changesQuery = changesFilter.trim().toLowerCase()
+  const filteredStaged = changesQuery ? status.staged.filter(f => f.path.toLowerCase().includes(changesQuery)) : status.staged
+  const filteredUnstaged = changesQuery ? status.unstaged.filter(f => f.path.toLowerCase().includes(changesQuery)) : status.unstaged
+  const filteredUntracked = changesQuery ? status.untracked.filter(f => f.path.toLowerCase().includes(changesQuery)) : status.untracked
 
   return (
     <div className={css.root}>
@@ -848,13 +870,36 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
               </div>
             ) : (
               <>
+                {(totalChanges > 5 || changesFilter) && (
+                  <div className={css.changesFilterBar}>
+                    <input
+                      type="text"
+                      className={css.changesFilterInput}
+                      placeholder="筛选变动文件路径..."
+                      value={changesFilter}
+                      onChange={e => { setChangesFilter(e.target.value) }}
+                    />
+                    {changesFilter && (
+                      <button
+                        type="button"
+                        className={css.changesFilterClear}
+                        onClick={() => { setChangesFilter('') }}
+                        title="清空筛选"
+                        aria-label="清空筛选"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* 1.1 Staged Changes */}
-                {stagedCount > 0 && (
+                {filteredStaged.length > 0 && (
                   <div className={css.section}>
                     <div className={css.sectionHeader}>
                       <div className={css.sectionTitle}>
                         <span className={`${css.statusBadge} ${css.statusA}`}>✓</span>
-                        <span>{t('status.staged')} ({stagedCount})</span>
+                        <span>{t('status.staged')} ({filteredStaged.length}{changesQuery ? `/${stagedCount}` : ''})</span>
                       </div>
                       <div className={css.sectionActions}>
                         <button
@@ -868,7 +913,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                       </div>
                     </div>
                     <div className={css.fileList}>
-                      {status.staged.map(f => {
+                      {filteredStaged.map(f => {
                         const isSelected = selectedFileDiff?.path === f.path && selectedFileDiff.staged === true
                         return (
                           <div
@@ -903,12 +948,12 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                 )}
 
                 {/* 1.2 Unstaged Changes */}
-                {unstagedCount > 0 && (
+                {filteredUnstaged.length > 0 && (
                   <div className={css.section}>
                     <div className={css.sectionHeader}>
                       <div className={css.sectionTitle}>
                         <span className={`${css.statusBadge} ${css.statusM}`}>M</span>
-                        <span>{t('status.unstaged')} ({unstagedCount})</span>
+                        <span>{t('status.unstaged')} ({filteredUnstaged.length}{changesQuery ? `/${unstagedCount}` : ''})</span>
                       </div>
                       <div className={css.sectionActions}>
                         <button
@@ -922,7 +967,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                       </div>
                     </div>
                     <div className={css.fileList}>
-                      {status.unstaged.map(f => {
+                      {filteredUnstaged.map(f => {
                         const isSelected = selectedFileDiff?.path === f.path && selectedFileDiff.staged === false
                         const isConfirmingDiscard = confirmDiscardPath === f.path
                         return (
@@ -994,16 +1039,16 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                 )}
 
                 {/* 1.3 Untracked Files */}
-                {untrackedCount > 0 && (
+                {filteredUntracked.length > 0 && (
                   <div className={css.section}>
                     <div className={css.sectionHeader}>
                       <div className={css.sectionTitle}>
                         <span className={`${css.statusBadge} ${css.statusU}`}>?</span>
-                        <span>{t('status.untracked')} ({untrackedCount})</span>
+                        <span>{t('status.untracked')} ({filteredUntracked.length}{changesQuery ? `/${untrackedCount}` : ''})</span>
                       </div>
                     </div>
                     <div className={css.fileList}>
-                      {status.untracked.map(f => {
+                      {filteredUntracked.map(f => {
                         const isSelected = selectedFileDiff?.path === f.path && selectedFileDiff.staged === false
                         return (
                           <div
@@ -1389,7 +1434,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
 
                         {/* Col 4: Time */}
                         <span className={css.timeCol} title={c.date}>
-                          {c.relativeDate}
+                          {formatRelativeDate(c.date, c.relativeDate)}
                         </span>
 
                         {/* Col 5: Commit Short Hash */}
@@ -1954,7 +1999,7 @@ export const GitBody = memo(function GitBody(props: GitBodyProps) {
                             <>
                               <span className={css.tagDotSeparator}>·</span>
                               <span className={css.tagDateSnippet} title={tag.date}>
-                                {tag.relativeDate}
+                                {formatRelativeDate(tag.date, tag.relativeDate)}
                               </span>
                             </>
                           )}

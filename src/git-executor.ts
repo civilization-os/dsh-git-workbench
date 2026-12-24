@@ -41,7 +41,7 @@ const LANE_PALETTE: readonly string[] = [
  */
 export async function runGit(cwd: string, args: readonly string[]): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync('git', args as string[], {
+    const { stdout } = await execFileAsync('git', ['-c', 'core.quotepath=false', ...args], {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER,
@@ -62,7 +62,7 @@ export async function runGit(cwd: string, args: readonly string[]): Promise<stri
  */
 export async function runGitDetailed(cwd: string, args: readonly string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await execFileAsync('git', args as string[], {
+    const { stdout, stderr } = await execFileAsync('git', ['-c', 'core.quotepath=false', ...args], {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER,
@@ -123,21 +123,29 @@ function parseStatusCode(char: string): GitFileStatusCode {
  * @param line - Raw line from `git status --porcelain=v1`.
  * @returns Status entries for staged, unstaged, or untracked categories.
  */
+function unquoteGitPath(value: string): string {
+  const s = value.trim()
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    return s.slice(1, -1).replace(/\\(["\\])/g, '$1')
+  }
+  return s
+}
+
 function parsePorcelainLine(line: string): { staged?: GitFileStatus; unstaged?: GitFileStatus; untracked?: GitFileStatus } {
   if (line.length < 3) return {}
   const x = line[0] ?? ' '
   const y = line[1] ?? ' '
-  const rawPath = line.slice(3).trim()
+  const rawPath = line.slice(3)
 
   // Handle renames: "oldPath -> newPath"
   let path = rawPath
   let originalPath: string | undefined
   if (rawPath.includes(' -> ')) {
     const parts = rawPath.split(' -> ')
-    originalPath = parts[0]?.replaceAll('"', '')
-    path = parts[1]?.replaceAll('"', '') ?? rawPath
+    originalPath = unquoteGitPath(parts[0] ?? '')
+    path = unquoteGitPath(parts.slice(1).join(' -> '))
   } else {
-    path = rawPath.replaceAll('"', '')
+    path = unquoteGitPath(rawPath)
   }
 
   // Untracked files

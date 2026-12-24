@@ -226,9 +226,8 @@ export function apply(ctx: Context): void {
         try {
           if (req.method === 'OPTIONS') {
             res.writeHead(204, {
-              'Access-Control-Allow-Origin': '*',
-              'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-              'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+              'Access-Control-Allow-Methods': 'POST, OPTIONS',
+              'Access-Control-Allow-Headers': 'Content-Type',
             })
             return res.end()
           }
@@ -247,10 +246,36 @@ export function apply(ctx: Context): void {
             return res.end(JSON.stringify({ ok: false, error: { message: 'Not Found' } }))
           }
 
-          let rawBody = ''
-          req.on('data', (chunk: Buffer) => { rawBody += chunk.toString('utf8') })
-          req.on('end', async () => {
+          const MAX_BODY_BYTES = 2 * 1024 * 1024
+          let rawSize = 0
+          let aborted = false
+          const chunks: Buffer[] = []
+          req.on('error', () => {
+            if (aborted) return
+            aborted = true
             try {
+              if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ ok: false, error: { message: 'Request stream error' } }))
+              }
+            } catch {}
+          })
+          req.on('data', (chunk: Buffer) => {
+            if (aborted) return
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+            rawSize += buf.length
+            if (rawSize > MAX_BODY_BYTES) {
+              aborted = true
+              res.writeHead(413, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ ok: false, error: { message: 'Payload Too Large' } }))
+              return
+            }
+            chunks.push(buf)
+          })
+          req.on('end', async () => {
+            if (aborted) return
+            try {
+              const rawBody = Buffer.concat(chunks).toString('utf8')
               let body: any = {}
               try {
                 if (rawBody.trim()) body = JSON.parse(rawBody)
@@ -266,7 +291,6 @@ export function apply(ctx: Context): void {
 
               res.writeHead(200, {
                 'Content-Type': 'application/json; charset=utf-8',
-                'Access-Control-Allow-Origin': '*',
               })
 
               if (rpcId !== undefined) {
