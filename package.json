@@ -1,6 +1,6 @@
 {
   "name": "@civilization/dsh-git-workbench",
-  "version": "0.4.11",
+  "version": "0.4.12",
   "description": "IntelliJ IDEA 级别的 Git 版本控制工作台；DAG 拓扑提交图谱、多分支合并轨道可视化、状态栏底部分支切换胶囊与全量变动管理。",
   "type": "module",
   "main": "lib/index.js",
@@ -23,7 +23,7 @@
   ],
   "engines": {
     "node": ">=20.0.0",
-    "dsh": ">=0.3.0-0 <0.4.0"
+    "dsh": ">=0.3.0-0 <0.5.0-0"
   },
   "dsh": {
     "bundle": {
@@ -67,8 +67,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0 <5.0.0-0",
-    "@deepseek-ai/dsh-host-webserver": ">=0.3.0-0 <0.4.0",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-0 <0.4.0",
+    "@deepseek-ai/dsh-host-webserver": ">=0.3.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-0 <0.5.0-0",
     "react": ">=18.0.0",
     "react-dom": ">=18.0.0"
   },
