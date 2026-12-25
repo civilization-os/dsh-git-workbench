@@ -1,6 +1,6 @@
 {
   "name": "@civilization/dsh-git-workbench",
-  "version": "0.4.13",
+  "version": "1.0.0",
   "description": "IntelliJ IDEA 级别的 Git 版本控制工作台；DAG 拓扑提交图谱、多分支合并轨道可视化、状态栏底部分支切换胶囊与全量变动管理。",
   "type": "module",
   "main": "lib/index.js",
@@ -57,11 +57,6 @@
   "homepage": "https://github.com/civilization-os/dsh-git-workbench#readme",
   "bugs": "https://github.com/civilization-os/dsh-git-workbench/issues",
   "packageManager": "pnpm@10.33.0",
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org/",
-    "provenance": true
-  },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.20.1"
   },
